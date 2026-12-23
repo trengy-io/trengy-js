@@ -1,0 +1,52 @@
+{
+  "name": "trengy",
+  "version": "0.1.0",
+  "description": "Official client for the Trengy API: TRON Energy for USDT transfers.",
+  "keywords": ["trengy", "tron", "energy", "usdt", "trc20", "tron-energy", "api-client", "sdk"],
+  "homepage": "https://trengy.io/developers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/trengy-io/trengy-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/trengy-io/trengy-js/issues"
+  },
+  "license": "MIT",
+  "author": "Trengy",
+  "type": "commonjs",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/clean.mjs && tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node scripts/mark-dist.mjs",
+    "test": "npm run build && node --test --test-concurrency=4 test/",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "typescript": "5.9.3"
+  }
+}
