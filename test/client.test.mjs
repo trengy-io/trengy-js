@@ -293,7 +293,7 @@ test('every method calls its path', async () => {
     'GET /account/balance',
     'GET /account/recharge-address',
   ]);
-  assert.ok(fake.state.requests.every((r) => r.headers['user-agent'] === 'trengy-js/0.1.0'));
+  assert.ok(fake.state.requests.every((r) => r.headers['user-agent'] === 'trengy-js/0.1.1'));
 });
 
 test('base URL must be https except localhost', () => {

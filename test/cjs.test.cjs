@@ -8,5 +8,5 @@ test('CommonJS build exports the client and errors', () => {
   assert.equal(typeof trengy.WaitTimeoutError, 'function');
   const client = new trengy.Trengy({ apiKey: null });
   assert.equal(client.hasApiKey, false);
-  assert.equal(trengy.VERSION, '0.1.0');
+  assert.equal(trengy.VERSION, '0.1.1');
 });

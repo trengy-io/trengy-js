@@ -1,6 +1,6 @@
 {
   "name": "trengy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Official client for the Trengy API: TRON Energy for USDT transfers.",
   "keywords": ["trengy", "tron", "energy", "usdt", "trc20", "tron-energy", "api-client", "sdk"],
   "homepage": "https://trengy.io/developers",

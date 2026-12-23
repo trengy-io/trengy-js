@@ -1,13 +1,12 @@
-# trengy
+# Trengy for JavaScript
 
-Official JavaScript and TypeScript client for the [Trengy](https://trengy.io) API: TRON Energy for USDT transfers.
-
-- Every current method of API v1, with TypeScript types.
-- Purchase with waiting for the result (`buyAndWait`).
-- Safe automatic repeats: a purchase is never charged twice.
-- No dependencies. Node.js 20 or newer. ESM and CommonJS.
-
+JavaScript and TypeScript client for [Trengy](https://trengy.io): rent TRON Energy for your USDT TRC-20 transfers.
 API guide: https://trengy.io/developers
+
+- Every method of API v1, with TypeScript types.
+- Buy Energy and wait for delivery in one call: `buyAndWait`.
+- Safe repeats: the same order is never charged twice.
+- No dependencies. Node.js 20 or newer. ESM and CommonJS.
 
 ## Install
 
@@ -17,7 +16,7 @@ npm install trengy
 
 ## Quick start
 
-Open methods need no key:
+Get the current price. No key is needed:
 
 ```js
 import { Trengy } from 'trengy';
@@ -27,10 +26,55 @@ const info = await trengy.getEnergyInfo();
 console.log(info.isSystemActive, info.energyUnitPriceInSun, info.minEnergyOrderAmount);
 ```
 
-## Buy Energy from your balance
+Example output. The price is in SUN per unit of Energy (1 TRX = 1 000 000 SUN):
 
-Create an API key in your account (https://trengy.io/account/api-keys) and top up the balance
-(`getRechargeAddress()` gives the address). Then:
+```text
+true 38 32000
+```
+
+## Buy Energy
+
+1. Create an API key at https://trengy.io/account/api-keys.
+2. Top up your balance: `getRechargeAddress()` gives the address, `getBalance()` shows the balance.
+3. Buy with `buyAndWait`. It sends the order and waits until the Energy is delivered.
+
+```js
+import { Trengy, OrderCheckFailedError, PurchaseOutcomeUnknownError, WaitTimeoutError } from 'trengy';
+
+const trengy = new Trengy({ apiKey: process.env.TRENGY_API_KEY });
+const request = {
+  receiveAddress: '<recipient address>', // TRON address that gets the Energy
+  resourceValue: 65000, // Energy units
+  clientOrderId: 'order-2026-001', // your own unique order number
+  expectedPrice: (await trengy.getAccountInfo()).energyUnitPriceInSun, // refuse if the price changed
+};
+// Save the request now, before it is sent.
+
+try {
+  const order = await trengy.buyAndWait(request);
+  // ResourcesDelegated: delivered. Refunded: not delivered, the money is back on the balance.
+  console.log('Final status:', order.status);
+} catch (error) {
+  if (error instanceof WaitTimeoutError || error instanceof OrderCheckFailedError) {
+    // Accepted and paid. Do not buy again: check it later with getOrder(error.orderId).
+    console.log('Accepted, check later:', error.orderId);
+  } else if (error instanceof PurchaseOutcomeUnknownError) {
+    // Maybe paid. Send the same request again, with the same clientOrderId.
+    console.log('Outcome unknown, repeat the same request:', error.clientOrderId);
+  } else {
+    throw error; // A refusal or a wrong argument: this call charged nothing.
+  }
+}
+```
+
+> **Rule:** save the request before you send it. If the outcome is unknown, send the **same request
+> with the same `clientOrderId`** again: you get the same order, never a second charge.
+> A new `clientOrderId` is a new purchase.
+
+## Safe purchases in production
+
+This example keeps the request and the order state in a file (use your database in production).
+Run it again after any crash: it never buys twice.
 
 ```js
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -69,116 +113,78 @@ if (order.id !== id) throw new Error(`Asked for order ${id}, the answer is for $
 console.log('Order', order.id, order.status);
 ```
 
-`buyAndWait(request)` does both steps in one call: it sends the purchase and then asks for the status every 3 seconds until `ResourcesDelegated`
-(delivered) or `Refunded` (not delivered, the money is back on the balance; this is a normal result,
-not an error). Options: `{ timeoutMs: 300000, pollIntervalMs: 3000 }`, checked before the purchase is sent.
-`timeoutMs` is one limit for all status requests and pauses, counted from the moment the order was accepted;
-sending the purchase is not included (it is bounded by the client `timeoutMs` and `maxRetries`), and an
-answer that comes after the limit is not used. When the time runs out it throws `WaitTimeoutError` with
-`orderId`: that does not mean "not bought". A status answer that names another order is not taken: it
-throws `OrderCheckFailedError`. When the purchase answer itself already has a final status (a repeat of a
-finished order), `buyAndWait` returns that answer at once, without `delegationHash`: `getOrder(id)` has it.
-
-### `clientOrderId` and repeats
-
-`clientOrderId` is required for `createOrder`, `createOrders` and `buyAndWait`: up to 64 characters
-(UTF-16 code units), unique in your account. The library repeats a purchase automatically only after a
-connection failure, 429 (waiting `Retry-After`) and 503, and always with the same body and the same
-`clientOrderId`, so the API returns the same order instead of charging again.
-
-The outcome of a purchase is known only when the API confirmed the order or every attempt got a refusal
-that the contract describes for its status: 401 (by the status, even when the body is cut); 400, 403, 409,
-429 and 503 only as `application/json` with a code documented for that status (400 `insufficient_balance`,
-`invalid_address`, `receiver_not_activated`, `invalid_resource_value`, `invalid_rent_duration`,
-`invalid_client_order_id`, `key_daily_limit`, `invalid_request`; 403 `forbidden`, `recipient_not_allowed`;
-409 `idempotency_conflict`, `price_changed`; 429 `rate_limited`; 503 `system_inactive`, `check_unavailable`);
-or 400 as a validation problem: `application/problem+json` whose `errors` is a non-empty object of string
-arrays. If any attempt may have reached the API (no answer, a cut answer other than 401, 500, 502, 504, an
-HTML page, a code of another status such as 409 `rate_limited`, or a 200 without a readable confirmation),
-the call throws `PurchaseOutcomeUnknownError`, even when a later attempt was refused.
-A refusal speaks only about that call: if an earlier call with the same `clientOrderId` had an unknown
-outcome, that outcome stays unknown. Keep the state of each order outside the process, as in the example.
-Repeat the purchase with the same `clientOrderId` and the same parameters, or find
-it with `listOrders()`. A new `clientOrderId` would be a second purchase.
+- Write the state `unknown` before every send. Write `accepted` and the order number after it.
+- `accepted`: never buy again. Check the order by its number with `getOrder` or `waitForOrder`.
+- `unknown`: repeat the same saved request, or find the order with `listOrders()`.
+- `ApiError` is a proven refusal of this call only. An earlier unknown outcome stays unknown.
 
 ## Methods
 
-| Method | API | Key |
+| Method | What it does | Key |
 |---|---|---|
-| `getEnergyInfo({ extended? })` | `GET /energy/info` | no |
-| `getDepositOrder(depositHash)` | `GET /energy/order/{depositHash}` | no |
-| `createOrder({ receiveAddress, resourceValue, clientOrderId, expectedPrice? })` | `POST /energy/order` | yes, can buy |
-| `createOrders({ items, clientOrderId, expectedPrice? })` | `POST /energy/orders` (up to 20 recipients) | yes, can buy |
-| `quote({ items })` | `POST /energy/quote` | yes |
-| `getOrder(id)` | `GET /energy/order/api/{id}` | yes |
-| `listOrders({ page?, limit? })` | `GET /energy/orders` (`limit` up to 100) | yes |
-| `getAccountInfo()` | `GET /account/info` | yes |
-| `getBalance()` | `GET /account/balance` | yes |
-| `getRechargeAddress()` | `GET /account/recharge-address` | yes |
-| `waitForOrder(id, options?, clientOrderId?)` | polls `GET /energy/order/api/{id}` | yes |
-| `buyAndWait(request, options?)` | `createOrder` + `waitForOrder` | yes, can buy |
+| `getEnergyInfo({ extended? })` | Price and limits | no |
+| `getDepositOrder(depositHash)` | Order paid by a TRX transfer | no |
+| `createOrder({ receiveAddress, resourceValue, clientOrderId, expectedPrice? })` | Buy Energy for one address | can buy |
+| `createOrders({ items, clientOrderId, expectedPrice? })` | Buy for up to 20 addresses | can buy |
+| `buyAndWait(request, { timeoutMs?, pollIntervalMs? })` | Buy, then wait for delivery | can buy |
+| `quote({ items })` | Price of a purchase | yes |
+| `getOrder(id)` | Order status | yes |
+| `waitForOrder(id, { timeoutMs?, pollIntervalMs? }, clientOrderId?)` | Wait for the final status | yes |
+| `listOrders({ page?, limit? })` | Order history (`limit` up to 100) | yes |
+| `getAccountInfo()` | Balance, price, top-up address | yes |
+| `getBalance()` | Balance in TRX | yes |
+| `getRechargeAddress()` | Your top-up address | yes |
 
-Units: 1 TRX = 1 000 000 SUN. Prices are in SUN per unit of Energy, balances in TRX.
-Responses are returned as the API sends them, new fields included. An unknown status is not final:
-`isFinalStatus(status)` follows that rule.
+Answers are objects exactly as the API sends them. Waiting defaults: `timeoutMs` 300000, `pollIntervalMs` 3000.
 
-Of the optional query parameters, only `extended` of `GET /energy/info` is offered; other API options,
-such as the server-side `wait=1`, are not (`waitForOrder` polls instead).
+## Client options
 
-Items of `createOrders` and `quote` use `transfers` (1 to 30) for every item or `resourceValue`
-(at least 32000) for every item, with a `receiveAddress` each.
+`new Trengy(options)`:
 
-Client options: `apiKey`, `baseUrl` (default `https://trengy.io/api/v1`), `timeoutMs` (one request,
-default 20000), `maxRetries` (0 to 10, default 2), `maxRetryDelayMs` (the longest pause between
-repeats, default 60000), `fetch`, `logger`. Without `apiKey` the client takes the `TRENGY_API_KEY`
-environment variable, but only with the default address `https://trengy.io`: with another `baseUrl`
-pass the key yourself.
+| Option | Default | Meaning |
+|---|---|---|
+| `apiKey` | `TRENGY_API_KEY` | Your key. The variable is read only with the default `baseUrl`. |
+| `baseUrl` | `https://trengy.io/api/v1` | API address. `https` only (plain `http` only for `localhost`). |
+| `timeoutMs` | `20000` | Time for one request, in milliseconds. |
+| `maxRetries` | `2` | Automatic repeats (0 to 10). |
+| `maxRetryDelayMs` | `60000` | Longest pause between repeats, in milliseconds. |
+| `fetch` | global `fetch` | Your own `fetch` function. |
+| `logger` | none | A function that gets an event for each answer, repeat and connection failure. |
 
 ## Errors
 
-Wrong arguments or options (a missing `clientOrderId`, a bad address, an amount out of range) throw a
-standard `TypeError` before anything is sent: they are not `TrengyError`. Everything the API or the
-network causes extends `TrengyError`:
+Every error from the API or the network extends `TrengyError`:
 
 | Class | When | Charged? |
 |---|---|---|
-| `BadRequestError` (400) | `insufficient_balance`, `invalid_address`, `receiver_not_activated`, ... | no |
+| `BadRequestError` (400) | `insufficient_balance`, `invalid_address`, ... | no |
 | `AuthenticationError` (401) | no key, a wrong or revoked key | no |
-| `PermissionDeniedError` (403) | `forbidden` (read-only key), `recipient_not_allowed` | no |
-| `NotFoundError` (404) | no such order, or a TRX transfer not seen yet | no |
-| `ConflictError` (409) | `idempotency_conflict`, `price_changed` | no |
-| `RateLimitError` (429) | `rate_limited`; see `retryAfter` | no |
-| `ServiceUnavailableError` (5xx) | `system_inactive`, `check_unavailable`, or a server failure of a read | no |
-| `PurchaseOutcomeUnknownError` | a purchase may have reached the API and the outcome is unknown: has `clientOrderId`, `status`, `code`, `requestId` | maybe: repeat with the same `clientOrderId` and body |
-| `OrderCheckFailedError` | the order was accepted, then checking its status failed: has `orderId`, `clientOrderId`, `lastStatus`, `cause` | yes |
-| `WaitTimeoutError` | the order was accepted, no final status in time: has `orderId`, `lastStatus` | yes |
-| `ApiConnectionError` | a read got no answer after all repeats | no |
+| `PermissionDeniedError` (403) | read-only key, recipient not allowed | no |
+| `NotFoundError` (404) | no such order | no |
+| `ConflictError` (409) | `price_changed`, `idempotency_conflict` | no |
+| `RateLimitError` (429) | too many requests | no |
+| `ServiceUnavailableError` (5xx) | sales are off, or a server failure | no |
+| `ApiConnectionError` | a read got no answer | no |
+| `PurchaseOutcomeUnknownError` | a purchase may have reached the API | maybe |
+| `WaitTimeoutError` | accepted, no final status in time | yes |
+| `OrderCheckFailedError` | accepted, the status check failed | yes |
 
-The "no" rows apply to a purchase only when every attempt of this call got that answer in a documented form
-(see above); otherwise the purchase throws `PurchaseOutcomeUnknownError`. "No" is about this call only: an earlier call with the same
-`clientOrderId` that had an unknown outcome stays unknown.
+- "No" holds only for a documented refusal, and only for this call. Otherwise you get `PurchaseOutcomeUnknownError`.
+- `ApiError` has `status`, `code`, `requestId` (for support), `retryAfter` and `details`.
+- Wrong arguments throw `TypeError` before anything is sent.
 
-`ApiError` (the base of the HTTP errors) has `status`, `code` (or `null` when the body has none),
-`requestId` (the `X-Request-Id` header: give it to support), `retryAfter` and `details` (the parsed body).
-Branch on the class, `status` and `code`, never on the message text. New codes may appear.
+## Key safety
 
-## Keep your key safe
+- Keep the key on your server only, never in a browser or a mobile app.
+- The key goes only in the `X-Api-Key` header. Redirects are not followed.
+- The key is removed from error messages and `logger` events.
+- One key per program: "read only" where it does not buy, a 24-hour limit, allowed recipients.
+- Revoke a leaked key at https://trengy.io/account/api-keys.
 
-- Use the key on your server only, never in a browser or a mobile app.
-- The library sends the key only in the `X-Api-Key` header, never in a URL.
-- It does not follow redirects, so the key never goes to another address.
-- Only `https` base URLs are accepted (plain `http` only for `localhost`). With a key and plain `http`, the
-  client refuses to start when Node may use a proxy from the environment (`NODE_USE_ENV_PROXY`, or
-  `--use-env-proxy` in the command line or `NODE_OPTIONS`); `NO_PROXY` does not change that. A proxy that
-  your own code installs as the global fetch dispatcher is not seen: use `https` then.
-- The key is removed from every string value of error messages, error fields and `logger` events, even
-  when an answer repeats it; names of fields and numbers are kept as they are, so a key that an answer puts
-  into a field name stays there. `JSON.stringify(client)` and `console.log(client)` do not show it. A key
-  must be printable ASCII, at least 16 characters; a `clientOrderId` that contains the key is refused
-  before sending, also by `waitForOrder`.
-- `TRENGY_API_KEY` from the environment is used only with `https://trengy.io`.
-- Give each program its own key, with the "read only" right where it does not buy, a 24-hour limit and
-  allowed recipients. Revoke a leaked key at https://trengy.io/account/api-keys.
+## Details
+
+Exact refusal rules, time limits, proxies, key cleaning and other fine points:
+https://github.com/trengy-io/trengy-js/blob/main/docs/details.md
 
 ## Links
 
